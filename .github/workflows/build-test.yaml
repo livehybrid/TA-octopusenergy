@@ -28,7 +28,7 @@ jobs:
   appinspect:
     name: quality-appinspect
     needs: package
-    uses: livehybrid/deploy-splunk-app-action/.github/workflows/appinspect-cli.yml@main
+    uses: livehybrid/deploy-splunk-app-action/.github/workflows/appinspect-cli.yml@test/appinspect-215
     with:
       tags: "cloud,future,private_victoria"
     secrets:
