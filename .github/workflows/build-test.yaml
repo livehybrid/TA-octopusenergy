@@ -24,22 +24,32 @@ concurrency:
   cancel-in-progress: ${{ github.ref != format('refs/heads/{0}', github.event.repository.default_branch) }}
 
 jobs:
+  # The Splunk versions CI tests and Splunkbase lists come from one file in
+  # livehybrid/deploy-splunk-app-action (splunk-versions.json).
+  splunk-versions:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.v.outputs.matrix }}
+      newest: ${{ steps.v.outputs.newest }}
+    steps:
+      - id: v
+        uses: livehybrid/deploy-splunk-app-action/splunk-versions@v1
+
   package:
     # On the weekly schedule only the real-API canary runs.
     if: github.event_name != 'schedule'
-    # ubuntu-24.04 because ubuntu-latest (26.04) has no Python 3.9, which the
-    # add-on build and Splunk 10.1-and-earlier parity need.
+    # ubuntu-24.04 because ubuntu-latest (26.04) has no Python 3.9.
     runs-on: ubuntu-24.04
     steps:
       - name: Package app
-        uses: livehybrid/deploy-splunk-app-action@main
+        uses: livehybrid/deploy-splunk-app-action@v1
         with:
           python-version: "3.9"
 
   appinspect:
     name: quality-appinspect
     needs: package
-    uses: livehybrid/deploy-splunk-app-action/.github/workflows/appinspect-cli.yml@main
+    uses: livehybrid/deploy-splunk-app-action/.github/workflows/appinspect-cli.yml@v1
     with:
       tags: "cloud,future,private_victoria"
     secrets:
@@ -49,14 +59,14 @@ jobs:
     name: quality-appinspect-api
     needs:
       - appinspect
-    uses: livehybrid/deploy-splunk-app-action/.github/workflows/appinspect-api.yml@main
+    uses: livehybrid/deploy-splunk-app-action/.github/workflows/appinspect-api.yml@v1
     secrets:
       splunkbase_username: ${{ secrets.SPLUNKBASE_USERNAME }}
       splunkbase_password: ${{ secrets.SPLUNKBASE_PASSWORD }}
   
   integration-test:
     name: integration-test (splunk-docker)
-    needs: package
+    needs: [package, splunk-versions]
     # Dependabot actors get no egress/secrets, so a live-data E2E can only fail
     # for them. CLI AppInspect still covers Dependabot PRs.
     if: github.actor != 'dependabot[bot]'
@@ -64,20 +74,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 10.0 is the oldest Splunk this add-on is tested on; 10.6.0 is current
-        # (Postgres-backed KV store, Python 3.13 alongside 3.9).
-        splunk: ["10.0", "10.6.0"]
+        # The supported floor and the newest Splunk (shared splunk-versions.json).
+        splunk: ${{ fromJSON(needs.splunk-versions.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v7
-      # Splunk refuses searches below 5 GB free in its dispatch dir, and the
-      # runner image plus two Splunk images left the 10.6.0 leg under that
-      # (TA-aws-health, 26 Nov 2026). Drop preinstalled toolchains this job
-      # never uses.
       - name: Free runner disk
-        run: |
-          df -h / | tail -1
-          sudo rm -r -f /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
-          df -h / | tail -1
+        uses: livehybrid/deploy-splunk-app-action/splunk-docker/free-disk@v1
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
@@ -90,23 +92,22 @@ jobs:
         shell: bash
         run: |
           ucc-gen build --source package --ta-version 1.0.0
-          rm -rf stage && mkdir -p stage
+          rm -r -f stage && mkdir -p stage
           cp -r output/TA-octopusenergy stage/TA-octopusenergy
           # Point the collectors at the mock Kraken upstream via the app-local
           # override file (splunkd does not pass the container env var to
           # modular-input processes, so the file is the reliable seam).
           mkdir -p stage/TA-octopusenergy/local
           echo "http://mock:8080" > stage/TA-octopusenergy/local/octopus_api_base
-          # The test container's splunk user (a different uid) must read the app
-          # and write local/inputs.conf + checkpoints into the bind mount. Wide
-          # perms are fine on this throwaway copy — it is never the artefact.
-          chmod -R 777 stage/TA-octopusenergy
 
       - name: Start Splunk (wait for health)
-        working-directory: docker
-        env:
-          SPLUNK_IMAGE_TAG: ${{ matrix.splunk }}
-        run: docker compose up -d --wait --wait-timeout 360
+        # The container's splunk user (another uid) writes local/inputs.conf and
+        # checkpoints into the bind mount, hence 777 on this throwaway copy.
+        uses: livehybrid/deploy-splunk-app-action/splunk-docker/start@v1
+        with:
+          version: ${{ matrix.splunk }}
+          app-dir: stage/TA-octopusenergy
+          app-dir-mode: "777"
 
       - name: Run integration suite
         env:
@@ -118,36 +119,23 @@ jobs:
 
       # Browser checks of the UCC Configuration and Inputs pages, on the same
       # Splunk (after pytest, so neither suite sees the other's inputs).
-      - name: Setup Node
-        if: ${{ !cancelled() }}
-        uses: actions/setup-node@v7
-        with:
-          node-version: "20"
-
-      - name: Install Playwright
-        if: ${{ !cancelled() }}
-        working-directory: e2e
-        run: |
-          npm ci
-          npx playwright install --with-deps chromium
-
       - name: Browser tests (Playwright)
         if: ${{ !cancelled() }}
-        working-directory: e2e
+        uses: livehybrid/deploy-splunk-app-action/playwright@v1
         env:
           SPLUNK_WEB_URL: http://localhost:8000
           SPLUNK_MGMT_URL: https://localhost:8089
           SPLUNK_USER: admin
           SPLUNK_PASSWORD: Changeme1!
-        run: npx playwright test
-
-      - name: Upload Playwright screenshots and traces
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v7
         with:
-          name: e2e-results-${{ matrix.splunk }}
-          path: e2e/e2e-results/
-          if-no-files-found: ignore
+          ucc-helpers: ucc/ucc-helpers.js
+          artifact-name: e2e-results-${{ matrix.splunk }}
+
+      - name: Inputs ran on the expected Python
+        uses: livehybrid/deploy-splunk-app-action/splunk-docker/expected-python@v1
+        with:
+          container: ta_octopusenergy_splunk
+          app: TA-octopusenergy
 
       - name: Diagnostics on failure
         if: failure()
@@ -161,10 +149,17 @@ jobs:
           docker logs ta_octopusenergy_proxy 2>&1 | tail -40 || true
           echo "--- SOCKS log"; docker logs ta_octopusenergy_socks 2>&1 | tail -60 || true
 
+      - name: Splunk logs on failure
+        if: failure()
+        uses: livehybrid/deploy-splunk-app-action/splunk-docker/logs@v1
+        with:
+          services: splunk mock
+          container: ta_octopusenergy_splunk
+          tail: "200"
+
       - name: Tear down
         if: always()
-        working-directory: docker
-        run: docker compose down -v || true
+        uses: livehybrid/deploy-splunk-app-action/splunk-docker/teardown@v1
 
   live-real-api:
     name: live-real-api (real Octopus)
@@ -178,6 +173,7 @@ jobs:
            github.event_name == 'workflow_dispatch' ||
            github.ref == 'refs/heads/main' ||
            startsWith(github.ref, 'refs/tags/')) }}
+    needs: splunk-versions
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -192,13 +188,16 @@ jobs:
         shell: bash
         run: |
           ucc-gen build --source package --ta-version 1.1.5
-          rm -rf stage && mkdir -p stage
+          rm -r -f stage && mkdir -p stage
           cp -r output/TA-octopusenergy stage/TA-octopusenergy
-          chmod -R 777 stage/TA-octopusenergy
 
       - name: Start Splunk (wait for health)
-        working-directory: docker
-        run: docker compose up -d --wait --wait-timeout 360
+        # The newest tested Splunk (it used the compose default, 10.0).
+        uses: livehybrid/deploy-splunk-app-action/splunk-docker/start@v1
+        with:
+          version: ${{ needs.splunk-versions.outputs.newest }}
+          app-dir: stage/TA-octopusenergy
+          app-dir-mode: "777"
 
       - name: Load Octopus credential from 1Password
         env:
@@ -233,8 +232,7 @@ jobs:
 
       - name: Tear down
         if: always()
-        working-directory: docker
-        run: docker compose down -v || true
+        uses: livehybrid/deploy-splunk-app-action/splunk-docker/teardown@v1
 
   publish-gh:
     permissions:
@@ -242,22 +240,21 @@ jobs:
     needs:
       - appinspect
       - integration-test
-    uses: livehybrid/deploy-splunk-app-action/.github/workflows/publish.yml@main
+    uses: livehybrid/deploy-splunk-app-action/.github/workflows/publish.yml@v1
 
   publish-splunkbase:
     # Tag runs only: needs the GitHub release (every CLI gate + integration
     # tests) and Splunk's hosted AppInspect. Uploads stay off unless the repo
-    # variable SPLUNKBASE_PUBLISH_ENABLED=true. Versions claimed: 10.0 and 10.6
-    # are tested in CI, the releases between share their runtimes.
+    # variable SPLUNKBASE_PUBLISH_ENABLED=true. The compatibility list is the
+    # shared splunk-versions.json, the same file the integration matrix uses.
     needs:
       - publish-gh
       - quality-appinspect-api
     permissions:
       contents: read
-    uses: livehybrid/deploy-splunk-app-action/.github/workflows/publish-splunkbase.yml@main
+    uses: livehybrid/deploy-splunk-app-action/.github/workflows/publish-splunkbase.yml@v1
     with:
       app_id: "7340"
-      splunk_versions: "10.6,10.5,10.4,10.3,10.2,10.1,10.0"
     secrets:
       splunkbase_username: ${{ secrets.SPLUNKBASE_USERNAME }}
       splunkbase_password: ${{ secrets.SPLUNKBASE_PASSWORD }}
