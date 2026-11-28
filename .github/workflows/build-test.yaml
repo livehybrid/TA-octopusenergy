@@ -31,6 +31,7 @@ jobs:
     outputs:
       matrix: ${{ steps.v.outputs.matrix }}
       newest: ${{ steps.v.outputs.newest }}
+      runners: ${{ steps.v.outputs.runners }}
     steps:
       - id: v
         uses: livehybrid/deploy-splunk-app-action/splunk-versions@v1
@@ -70,7 +71,9 @@ jobs:
     # Dependabot actors get no egress/secrets, so a live-data E2E can only fail
     # for them. CLI AppInspect still covers Dependabot PRs.
     if: github.actor != 'dependabot[bot]'
-    runs-on: ubuntu-24.04
+    # The runner each Splunk version needs (10.4's MongoDB KV store does not
+    # start on the ubuntu-24.04 kernel); 22.04 still has Python 3.9.
+    runs-on: ${{ fromJSON(needs.splunk-versions.outputs.runners)[matrix.splunk] }}
     strategy:
       fail-fast: false
       matrix:
@@ -108,6 +111,8 @@ jobs:
           version: ${{ matrix.splunk }}
           app-dir: stage/TA-octopusenergy
           app-dir-mode: "777"
+          # The collectors checkpoint to the KV store.
+          kvstore: require
 
       - name: Run integration suite
         env:
@@ -198,6 +203,7 @@ jobs:
           version: ${{ needs.splunk-versions.outputs.newest }}
           app-dir: stage/TA-octopusenergy
           app-dir-mode: "777"
+          kvstore: require
 
       - name: Load Octopus credential from 1Password
         env:
