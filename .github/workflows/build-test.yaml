@@ -145,6 +145,9 @@ jobs:
       # Last, because it swaps the add-on under Splunk and restarts it: the
       # latest release is installed and configured, then this build over it.
       - name: Upgrade from the latest release
+        # Also after a red suite (like the browser tests), so one run says
+        # whether an upgrade works.
+        if: ${{ !cancelled() }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
           SPLUNK_MGMT_URL: https://127.0.0.1:8089
