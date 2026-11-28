@@ -23,7 +23,7 @@ const entity = (tabName, field) => tab(tabName).entity.find((e) => e.field === f
 const ACCOUNT = { name: 'OctopusEnergy account username', account_password: 'API key or account password',
     account_number: 'Account Number' };
 const PROXY = { proxy_enabled: 'Enable', proxy_type: 'Proxy Type', proxy_url: 'Host', proxy_port: 'Port',
-    proxy_username: 'Username', proxy_password: 'Password', proxy_rdns: 'Reverse DNS resolution' };
+    proxy_username: 'Username', proxy_password: 'Password', proxy_rdns: 'Remote DNS resolution' };
 const LOGGING = { loglevel: 'Log level' };
 
 let rest;

@@ -23,6 +23,8 @@ services:
         condition: service_healthy
       proxy:
         condition: service_healthy
+      socks:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "curl", "-fsk", "https://localhost:8089/services/server/info", "-u", "admin:${SPLUNK_PASSWORD:-Changeme1!}"]
       interval: 10s
@@ -55,3 +57,17 @@ services:
     build: ./proxy
     container_name: ta_octopusenergy_proxy
     hostname: proxy
+
+  socks:
+    # Dante SOCKS server for tests/test_socks.py (docker/socks): 1080 SOCKS5,
+    # 1081 SOCKS5 with user name and password, 1082 SOCKS4. Its log (stdout,
+    # SOCKSLOG lines) shows each connection it relayed. mock-socks-only is a
+    # name for the mock that only this container can resolve. Not published.
+    build: ./socks
+    container_name: ta_octopusenergy_socks
+    hostname: socks
+    environment:
+      SOCKS_ONLY_HOSTS: "mock-socks-only=mock"
+    depends_on:
+      mock:
+        condition: service_healthy

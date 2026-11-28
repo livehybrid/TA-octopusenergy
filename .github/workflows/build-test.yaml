@@ -83,7 +83,8 @@ jobs:
           python-version: "3.11"
 
       - name: Install UCC framework + pytest
-        run: pip install --upgrade splunk-add-on-ucc-framework pytest
+        # requests[socks] for tests/test_octopus_proxy.py (host side, no Splunk).
+        run: pip install --upgrade splunk-add-on-ucc-framework pytest "requests[socks]"
 
       - name: Build add-on into stage/
         shell: bash
@@ -158,6 +159,7 @@ jobs:
             'search index=_internal (source=*ta-octopusenergy* OR source=*ta_octopusenergy* OR component=ExecProcessor) (octopus OR OctopusEnergy) earliest=-15m | head 25 | table _time component _raw' \
             -auth admin:Changeme1! 2>&1 | head -40 || true
           docker logs ta_octopusenergy_proxy 2>&1 | tail -40 || true
+          echo "--- SOCKS log"; docker logs ta_octopusenergy_socks 2>&1 | tail -60 || true
 
       - name: Tear down
         if: always()

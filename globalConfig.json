@@ -91,7 +91,8 @@
             },
             {
               "type": "checkbox",
-              "label": "Reverse DNS resolution",
+              "label": "Remote DNS resolution",
+              "help": "SOCKS only: the proxy resolves the API's host name (socks5h / socks4a) instead of this Splunk server.",
               "field": "proxy_rdns"
             }
           ],
