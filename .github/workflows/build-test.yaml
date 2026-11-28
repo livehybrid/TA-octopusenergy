@@ -142,6 +142,18 @@ jobs:
           container: ta_octopusenergy_splunk
           app: TA-octopusenergy
 
+      # Last, because it swaps the add-on under Splunk and restarts it: the
+      # latest release is installed and configured, then this build over it.
+      - name: Upgrade from the latest release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SPLUNK_MGMT_URL: https://127.0.0.1:8089
+          SPLUNK_USER: admin
+          SPLUNK_PASSWORD: Changeme1!
+          SPLUNK_CONTAINER: ta_octopusenergy_splunk
+          NEW_BUILD: output/TA-octopusenergy
+        run: pytest tests/upgrade/upgrade_from_release.py -v -ra
+
       - name: Diagnostics on failure
         if: failure()
         working-directory: docker

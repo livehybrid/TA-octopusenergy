@@ -1,24 +1,28 @@
-import import_declare_test
-import splunk.admin as admin
-import splunk.clilib.cli_common as scc
+"""REST handler behind the input form's Meter dropdown
+(/ta_octopusenergy_account_info?account=<name>): lists the account's meters.
+
+It calls the Octopus API like the collectors do (octopus_modinput.OctopusInput:
+through Configuration > Proxy, failing closed with the refusal as the
+request's error) and logs to TA-octopusenergy_AccountInfo.log, as before.
+"""
+import import_declare_test  # noqa: F401  (puts the app's lib/ on sys.path)
+
 import logging
 
-from splunktaucclib.splunk_aoblib.setup_util import Setup_Util
-from octopus_modinput import OctopusModInput
+import splunk.admin as admin
+import splunk.clilib.cli_common as scc
 
-logger = logging.getLogger()
+from octopus_modinput import OctopusInput
 
-import splunktaucclib.common.log as stulog
 APPNAME = "TA-octopusenergy"
 FIELDS = ["account"]
+
 
 class OctopusAccountInfo(admin.MConfigHandler):
 
     def setup(self):
-        stulog.logger.error("SETUP")
         for arg in FIELDS:
             self.supportedArgs.addOptArg(arg)
-
 
     @staticmethod
     def validate_params(must_params, opt_params, **params):
@@ -26,16 +30,12 @@ class OctopusAccountInfo(admin.MConfigHandler):
 
     def handleList(self, confInfo):
         if not self.callerArgs or not self.callerArgs.get("account"):
-            logger.error("Missing OctopusEnergy credentials")
+            logging.getLogger().error("Missing OctopusEnergy credentials")
             raise Exception("Missing OctopusEnergy credentials")
 
-        octopus_helper = OctopusModInput(app_namespace=APPNAME, input_name="AccountInfo")
-        octopus_helper.session_key = self.getSessionKey()
-        octopus_helper.splunk_uri = scc.getMgmtUri()
-        octopus_helper.setup_util = Setup_Util(octopus_helper.splunk_uri, octopus_helper.session_key)
-
-        octopus_helper.load_account(account_name=self.callerArgs["account"][0])
-        meters = octopus_helper.get_kracken_meters()
+        octopus = OctopusInput("AccountInfo", self.getSessionKey(), scc.getMgmtUri())
+        octopus.load_account(account_name=self.callerArgs["account"][0])
+        meters = octopus.get_kracken_meters()
         for meterType in meters:
             for meter in meters[meterType]:
                 confInfo[f"{meterType}#{meter['mpan']}#{meter['serial']}#{meter['mac']}"]["metername"] = f"{meterType} - {meter['serial']}"
