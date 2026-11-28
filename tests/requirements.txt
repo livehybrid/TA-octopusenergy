@@ -1,3 +1,5 @@
 # Integration test deps. The suite talks to Splunk over stdlib urllib, so pytest
 # is all that's needed on top of the standard library.
 pytest>=9.2.0,<10
+# tests/test_octopus_proxy.py drives requests through a local SOCKS server.
+requests[socks]
