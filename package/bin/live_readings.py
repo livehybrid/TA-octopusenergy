@@ -61,7 +61,6 @@ class LIVE_READINGS(OctopusModInput):
         return
 
     def collect_data(self, inputs, ew):
-        proxy_settings = self.get_proxy()
 
         for input_name, input_item in inputs.inputs.items():
             try:

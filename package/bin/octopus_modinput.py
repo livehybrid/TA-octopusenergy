@@ -7,7 +7,7 @@ from splunklib import client as client
 import json
 from octopus_auth import kraken_login_input
 from octopus_paging import utc_iso
-from octopus_proxy import proxy_uri
+from octopus_proxy import get_proxy_uri
 import jwt
 import time
 import os
@@ -55,7 +55,9 @@ class OctopusModInput(BaseModInput):
 
     def _get_proxy_uri(self):
         # Proxy tab -> proxy URL, with SOCKS remote DNS honoured (octopus_proxy).
-        return proxy_uri(self.get_proxy())
+        # Fails closed: settings that cannot be read, or a proxy that is
+        # enabled but unusable, are logged and raised before any request.
+        return get_proxy_uri(self)
 
     def get_kracken_meters(self):
         account_info = self.get_kracken_account_info()
