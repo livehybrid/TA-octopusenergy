@@ -3,7 +3,7 @@ Live behaviour test — keyed collectors ingest end-to-end against a mock Kraken
 
 The docker harness runs a mock Octopus (Kraken) API (docker/mock) and points the
 collectors at it via the app-local override file. This proves the fetch -> parse
--> write_event path (including the JWT auth flow) on the Splunk 10 / Python 3.9
+-> write_event path (including the JWT auth flow) on the Splunk 10.4+ / Python 3.13
 runtime, with no real account and no real energy data. Closes the E3a keyed-
 collector gap for this add-on.
 
