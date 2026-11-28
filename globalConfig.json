@@ -218,6 +218,7 @@
       "services": [
         {
           "name": "agile_rates",
+          "inputHelperModule": "agile_rates_helper",
           "entity": [
             {
               "type": "text",
@@ -313,6 +314,7 @@
         },
         {
           "name": "meter_readings",
+          "inputHelperModule": "meter_readings_helper",
           "entity": [
             {
               "type": "text",
@@ -403,6 +405,7 @@
         },
         {
           "name": "live_readings",
+          "inputHelperModule": "live_readings_helper",
           "entity": [
             {
               "type": "text",
@@ -493,6 +496,7 @@
         },
         {
           "name": "intelligent_octopus",
+          "inputHelperModule": "intelligent_octopus_helper",
           "entity": [
             {
               "type": "text",

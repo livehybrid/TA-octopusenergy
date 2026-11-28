@@ -4,11 +4,13 @@ collectors and the Meter dropdown's handler with a clear error. Nothing is
 sent: not direct to the API, not to the proxy.
 
 Only a proxy that is explicitly not enabled (Enable unticked, or the stanza as
-the add-on ships it) may go direct. splunktaucclib's get_proxy() returns {}
-for "off" and for "not found" alike, so the old code went direct whenever it
-could not see the settings (a [proxy] stanza with disabled = 1 is skipped and
-read as "no proxy"); the other cases below used to fail with errors that did
-not say what was wrong with the proxy.
+the add-on ships it) may go direct. Up to 1.1 splunktaucclib's get_proxy()
+returned {} for "off" and for "not found" alike, so the code went direct
+whenever it could not see the settings; the other cases below used to fail
+with errors that did not say what was wrong with the proxy. The settings are
+now read with solnlib's get_proxy_dict, and every failure it raises must stop
+the collectors, never send them direct. A refused run logs that one line, not
+a traceback per request.
 
 Phases, one after the other (the proxy settings are global). The [proxy]
 stanza is written through the conf endpoint, as a hand edit or a deployment
@@ -17,14 +19,20 @@ these:
   no_host           Enable on, port set, no host
   unknown_type      Enable on, a working proxy, type "ftp"
   half_credentials  Enable on, the auth proxy, a user name and no password
-  stanza_disabled   Enable on, a working proxy, and the stanza disabled, so
-                    splunktaucclib cannot see the settings at all
+  unreadable        Enable on, the auth proxy, password placeholder "******"
+                    with no stored secret: get_proxy_dict cannot decrypt the
+                    stanza, so the settings cannot be read
+  stanza_disabled   Enable on, a working proxy, and the stanza disabled
+                    (disabled = 1). get_proxy_dict reads the stanza whatever
+                    that flag says, so the proxy is used: not refused, and
+                    never direct
   as_shipped        every field as default/ta_octopusenergy_settings.conf ships
                     it (never configured): goes direct and collects. This is
                     also the positive control for the "no request" readers.
-In each phase the Meter dropdown's handler is asked for meters, then an
-agile_rates input (REST, its own rate code) and an intelligent_octopus input
-(GraphQL) run once.
+The account is logged in once before the phases (so it has a token, as an
+account in use does). In each phase the Meter dropdown's handler is asked for
+meters, then an agile_rates input (REST, its own rate code) and an
+intelligent_octopus input (GraphQL, with the stored token) run once.
 
 What happened is read from places the add-on never consults: the mock's
 request log (address each request came from), the proxy's access log
@@ -54,6 +62,8 @@ APP = "TA-octopusenergy"
 NS = f"/servicesNS/nobody/{APP}"
 SETTINGS = f"{NS}/ta_octopusenergy_settings/proxy"
 SETTINGS_CONF = f"{NS}/configs/conf-ta_octopusenergy_settings/proxy"
+PASSWORDS = f"{NS}/storage/passwords"
+PROXY_REALM = f"__REST_CREDENTIAL__#{APP}#configs/conf-ta_octopusenergy_settings"
 ACCOUNT = "octofailclosed"
 INDEX = "main"
 PROXY_CONTAINER = os.environ.get("PROXY_CONTAINER", "ta_octopusenergy_proxy")
@@ -73,7 +83,9 @@ PHASES = {
     "no_host": (_on(proxy_url=""), "has no host"),
     "unknown_type": (_on(proxy_type="ftp"), "is not supported"),
     "half_credentials": (_on(proxy_port="3129", proxy_username="e2euser"), "user name but no password"),
-    "stanza_disabled": (_on(), "cannot read the proxy settings"),
+    "unreadable": (_on(proxy_port="3129", proxy_username="e2euser", proxy_password="******"),
+                   "cannot read the [proxy] stanza"),
+    "stanza_disabled": (_on(), None),
     "as_shipped": (dict(AS_SHIPPED), None),
 }
 REFUSING = [name for name, (_, reason) in PHASES.items() if reason]
@@ -138,6 +150,17 @@ def _refusals(splunk, reason):
     return out
 
 
+def _collector_lines(splunk, since, until):
+    """Every line the two collectors logged between since and until (epoch)."""
+    return splunk.search('search index=_internal (source=*agile_rates* OR source=*intelligent_octopus*) '
+                         'NOT component=ExecProcessor | table _raw source',
+                         earliest=str(int(since) - 1), latest=str(int(until) + 1), count=500)
+
+
+def _proxy_realms(splunk):
+    return {e["content"].get("realm") for e in splunk.entries(PASSWORDS)}
+
+
 def _messages(body):
     """A REST error's message texts, JSON-decoded (so quoting does not matter)."""
     try:
@@ -150,6 +173,9 @@ def _messages(body):
 
 def _run_phase(splunk, name):
     stanza, reason = PHASES[name]
+    # No stored proxy secret in any phase: in `unreadable` that is what makes
+    # the placeholder undecryptable.
+    splunk.request("DELETE", f"{PASSWORDS}/" + urllib.parse.quote(f"{PROXY_REALM}:proxy:", safe=""))
     _write_stanza(splunk, stanza)
     if name == "stanza_disabled":
         st, body = splunk.request("POST", f"{SETTINGS_CONF}/disable")
@@ -158,7 +184,8 @@ def _run_phase(splunk, name):
     started = time.time()
     rate = f"AGILE-FC{name.upper().replace('_', '')}"
     agile, io = f"fc_agile_{name}", f"fc_io_{name}"
-    out = {"rate": rate, "agile": f"agile_rates://{agile}", "io": f"intelligent_octopus://{io}"}
+    out = {"rate": rate, "agile": f"agile_rates://{agile}", "io": f"intelligent_octopus://{io}",
+           "realms": _proxy_realms(splunk)}
 
     st, body = splunk.request("GET", f"{NS}/ta_octopusenergy_account_info",
                               params={"account": ACCOUNT, "output_mode": "json"})
@@ -182,6 +209,7 @@ def _run_phase(splunk, name):
         time.sleep(15)  # anything the runs still had to send
         out["agile_events"], out["io_events"] = agile_events(), io_events()
         out["refusals"] = _refusals(splunk, reason) if reason else {}
+        out["lines"] = _collector_lines(splunk, started, time.time())
     finally:
         for kind, data in inputs:
             splunk.request("POST", f"{NS}/data/inputs/{kind}/{data['name']}/disable")
@@ -201,7 +229,15 @@ def phases(splunk):
                               data={"name": ACCOUNT, "account_password": "mock-password-ignored"})
     assert st in (200, 201, 409), f"create account -> {st}: {body[:300]}"
     try:
-        yield {"ips": {"splunk": _ip(CONTAINER)}, **{name: _run_phase(splunk, name) for name in PHASES}}
+        # Log the account in first (the Meter dropdown, proxy as shipped), as an
+        # account in use has a token stored: then the refusing phases reach the
+        # GraphQL calls that need it, instead of stopping at the login.
+        _write_stanza(splunk, AS_SHIPPED)
+        st, body = splunk.request("GET", f"{NS}/ta_octopusenergy_account_info",
+                                  params={"account": ACCOUNT, "output_mode": "json"})
+        assert st == 200 and "MOCKELEC01" in body, f"priming login -> {st}: {body[:300]}"
+        yield {"ips": {"splunk": _ip(CONTAINER), "proxy": _ip(PROXY_CONTAINER)},
+               **{name: _run_phase(splunk, name) for name in PHASES}}
     finally:
         splunk.request("POST", f"{SETTINGS_CONF}/enable")
         _write_stanza(splunk, AS_SHIPPED)
@@ -260,3 +296,39 @@ def test_never_configured_goes_direct(phases, splunk):
     clients = {r.get("client") for r in p["mock_agile"] + p["mock_graphql"]}
     assert clients == {phases["ips"]["splunk"]}, f"expected every request direct from Splunk, got {clients}"
     assert p["dropdown"]["status"] == 200 and "MOCKELEC01" in p["dropdown"]["body"], _diag(p)
+
+
+@pytest.mark.parametrize("name", REFUSING)
+def test_a_refused_run_logs_one_line_and_no_traceback(phases, name):
+    # Each collector ran once in the phase: one refusal line each. The GraphQL
+    # helpers used to catch every exception and log a traceback per request.
+    p = phases[name]
+    counts = {kind: len(hits) for kind, hits in p["refusals"].items()}
+    assert counts == {"agile_rates": 1, "intelligent_octopus": 1}, f"refusal lines {counts}" + _diag(p)
+    # solnlib's own retry wrapper logs a warning with a traceback when a
+    # stored secret is missing ("Run function: get_password failed"); that is
+    # the library reporting the unreadable stanza, not a collector's request.
+    tracebacks = [h["_raw"][:300] for h in p["lines"] if "Traceback" in h.get("_raw", "")
+                  and not ("file=utils.py:wrapper" in h["_raw"] and "| Run function: " in h["_raw"])]
+    assert not tracebacks, f"{len(tracebacks)} traceback lines: {tracebacks[:3]}" + _diag(p)
+
+
+def test_unreadable_phase_really_had_no_stored_secret(phases):
+    # Without this the unreadable phase could be reading a real password.
+    assert PROXY_REALM not in phases["unreadable"]["realms"], phases["unreadable"]["realms"]
+
+
+def test_disabled_stanza_is_still_read_and_uses_the_proxy(phases, splunk):
+    # get_proxy_dict drops `disabled`, so Enable decides: here on, with a
+    # working proxy. Every request goes through it, none direct, nothing refused.
+    p = phases["stanza_disabled"]
+    assert p["agile_events"] and p["io_events"], "the disabled-stanza phase collected nothing" + _diag(p, splunk)
+    sent = p["mock_agile"] + p["mock_graphql"]
+    assert p["mock_agile"] and p["mock_graphql"], _diag(p)
+    clients = {r.get("client") for r in sent}
+    assert clients == {phases["ips"]["proxy"]}, (
+        f"expected every request from the proxy {phases['ips']['proxy']}, got {clients} "
+        f"(Splunk is {phases['ips']['splunk']})" + _diag(p))
+    assert p["log"], "the proxy logged nothing for the mock" + _diag(p)
+    assert p["dropdown"]["status"] == 200 and "MOCKELEC01" in p["dropdown"]["body"], _diag(p)
+    assert not [h for h in p["lines"] if REFUSED in h.get("_raw", "")], "refused although readable" + _diag(p)

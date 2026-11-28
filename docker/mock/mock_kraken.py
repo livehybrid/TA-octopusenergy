@@ -277,11 +277,16 @@ class Handler(BaseHTTPRequestHandler):
                 op, variables = body.get("operationName"), body.get("variables") or {}
             except Exception:
                 op, variables = None, {}
-            entry = {"method": "POST", "op": op}
+            # auth: the token the request carried; a Login records the token
+            # it issued, so a test can tell which stored token a collector used.
+            entry = {"method": "POST", "op": op, "auth": self.headers.get("authorization")}
             if op == "GetSmartMeterTelemetry":
                 entry.update({k: variables.get(k) for k in ("deviceID", "startDate", "endDate")})
+            answer = _graphql(op, variables)
+            if op == "Login":
+                entry["issued"] = answer["data"]["obtainKrakenToken"]["token"]
             self._record(entry)
-            self._send(_graphql(op, variables))
+            self._send(answer)
             return
         self._send({"errors": [{"message": "mock: unhandled POST"}]}, status=404)
 

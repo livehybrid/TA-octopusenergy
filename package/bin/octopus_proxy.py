@@ -1,9 +1,11 @@
 """The Proxy tab's settings as the proxy URL requests takes.
 
-splunktaucclib's BaseModInput._get_proxy_uri uses the proxy type as the URL
-scheme as it stands and ignores "Reverse DNS resolution", so a SOCKS proxy
-always resolved host names on the Splunk host, and it quotes credentials with
-quote_plus (a space in a password became '+'). This builds the URL instead:
+Read with solnlib's conf_manager.get_proxy_dict (read_proxy_settings, the same
+code as the AWS add-ons). Up to 1.1 the collectors used splunktaucclib's
+BaseModInput._get_proxy_uri, which used the proxy type as the URL scheme as it
+stood, ignored "Reverse DNS resolution" (a SOCKS proxy always resolved host
+names on the Splunk host) and quoted credentials with quote_plus (a space in a
+password became '+'). This builds the URL instead:
 
     http    http://host:port
     socks4  socks4://   (socks4a:// with remote DNS: the proxy resolves names)
@@ -25,6 +27,7 @@ proxy on, has ruled out.
 """
 from __future__ import annotations
 
+import logging
 import urllib.parse
 
 # Proxy tab type -> URL scheme, without and with remote DNS.
@@ -53,8 +56,8 @@ def _is_true(value):
 
 
 def _enabled(settings):
-    """proxy_enabled as True/False. A stanza without it counts as enabled
-    (splunktaucclib's get_proxy() drops the key), so it is checked in full."""
+    """proxy_enabled as True/False. A stanza without it counts as enabled, so
+    the rest of it is checked in full."""
     if "proxy_enabled" not in settings:
         return True
     value = settings["proxy_enabled"]
@@ -106,22 +109,46 @@ def proxy_url(settings):
     return "{}://{}".format(scheme, netloc)
 
 
-def proxy_settings(helper):
-    """The Proxy tab's [proxy] settings as splunktaucclib read them, proxy_enabled included.
+def read_proxy_settings(session_key, app, conf_name, logger=None):
+    """The Proxy tab's [proxy] stanza, read with solnlib's conf_manager.get_proxy_dict.
 
-    Not helper.get_proxy(): that returns {} both for a proxy that is off and
-    for settings it could not find (no globalConfig.json, or a [proxy] stanza
-    with disabled = 1, which it skips), so it cannot tell "off" from "unknown".
-    Raises ProxySettingsError when the settings cannot be read.
+    The password comes back decrypted and proxy_enabled is kept (get_proxy_dict
+    drops only `disabled` and the eai keys), so proxy_url() can tell "off" from
+    anything else. Every failure raises ProxySettingsError: get_proxy_dict
+    raises ConfManagerException when the conf cannot be fetched (missing, an
+    ACL that hides it, splunkd failing the request) and
+    ConfStanzaNotExistException when the stanza cannot be read (missing, or a
+    password placeholder with no stored secret). Neither means "never
+    configured": the add-on ships [proxy] in default/ with Enable empty, which
+    is what never configured looks like.
+
+    No proxy_port / proxy_host arguments to get_proxy_dict: it would check them
+    whatever Enable says, and the stanza as shipped (Enable and port empty)
+    would then be refused instead of going direct. proxy_url() checks them
+    once Enable is known.
     """
+    from solnlib import conf_manager  # here, so host tests can import this module without solnlib
+
     try:
-        settings = helper.setup_util._parse_conf("proxy_settings")
+        settings = conf_manager.get_proxy_dict(
+            logger or logging.getLogger(__name__), session_key, app, conf_name)
     except Exception as e:
-        raise ProxySettingsError("cannot read the proxy settings ({}: {})".format(type(e).__name__, e)) from e
-    if settings is None:
-        raise ProxySettingsError("cannot read the proxy settings (no globalConfig.json, or the [proxy] stanza "
-                                 "of ta_octopusenergy_settings.conf is missing or disabled)")
+        raise ProxySettingsError("cannot read the [proxy] stanza of {}.conf ({})".format(
+            conf_name, _failure(e))) from e
+    if not isinstance(settings, dict):
+        raise ProxySettingsError("cannot read the [proxy] stanza of {}.conf (got {})".format(
+            conf_name, type(settings).__name__))
     return settings
+
+
+def _failure(e):
+    """'Type: message' for a read failure, with the error get_proxy_dict
+    replaced (it raises its own exception inside the handler, without `from`)."""
+    text = "{}: {}".format(type(e).__name__, e)
+    cause = e.__cause__ or e.__context__
+    if cause is not None:
+        text += " <- {}: {}".format(type(cause).__name__, cause)
+    return text
 
 
 def proxy_uri(settings):
@@ -131,10 +158,13 @@ def proxy_uri(settings):
 
 
 def get_proxy_uri(helper):
-    """BaseModInput._get_proxy_uri for this add-on's collectors and handlers:
-    the refusal is logged by the helper, then raised so nothing is sent."""
+    """The proxy URL for this add-on's collectors and the Meter dropdown's
+    handler, None only when the proxy is explicitly off. A refusal is logged
+    by the helper (helper.log_error), then raised, so nothing is sent.
+    `helper` has session_key, appName, SETTINGS_CONF and logger."""
     try:
-        return proxy_uri(proxy_settings(helper))
+        return proxy_uri(read_proxy_settings(helper.session_key, helper.appName, helper.SETTINGS_CONF,
+                                             helper.logger))
     except ProxySettingsError as e:
         helper.log_error(str(e))
         raise

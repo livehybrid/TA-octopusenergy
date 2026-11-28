@@ -20,7 +20,7 @@ import pytest
 sys.dont_write_bytecode = True  # never leave .pyc under package/bin
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "package" / "bin"))
 
-from octopus_proxy import ProxySettingsError, get_proxy_uri, proxy_uri  # noqa: E402
+from octopus_proxy import ProxySettingsError, proxy_uri  # noqa: E402
 
 USER, PASSWORD = "e2euser", "e2e-p@ss:word"
 
@@ -80,48 +80,6 @@ def test_enabled_but_unusable_refuses(settings, reason):
     with pytest.raises(ProxySettingsError) as e:
         proxy_uri(settings)
     assert reason in str(e.value) and "Proxy settings unusable" in str(e.value)
-
-
-class _SetupUtil:
-    def __init__(self, result):
-        self.result = result
-
-    def _parse_conf(self, key):
-        assert key == "proxy_settings"
-        if isinstance(self.result, Exception):
-            raise self.result
-        return self.result
-
-
-class _Helper:
-    def __init__(self, result):
-        self.setup_util = _SetupUtil(result)
-        self.errors = []
-
-    def log_error(self, msg):
-        self.errors.append(msg)
-
-
-def test_reader_returns_the_stanza_with_enable_as_read():
-    # splunktaucclib turns proxy_enabled into a bool; off must stay "no proxy".
-    helper = _Helper({**ON, "proxy_enabled": False})
-    assert get_proxy_uri(helper) is None and helper.errors == []
-    helper = _Helper(dict(ON))
-    assert get_proxy_uri(helper) == "http://proxy.corp.example:3128" and helper.errors == []
-
-
-@pytest.mark.parametrize("result,reason", [
-    # None: splunktaucclib found no globalConfig.json or skipped a disabled
-    # [proxy] stanza. get_proxy() turns both into {}, which used to mean direct.
-    (None, "cannot read the proxy settings"),
-    (OSError("splunkd returned 503"), "cannot read the proxy settings"),
-    ({**ON, "proxy_url": ""}, "no host"),
-])
-def test_refusals_are_logged_by_the_helper_then_raised(result, reason):
-    helper = _Helper(result)
-    with pytest.raises(ProxySettingsError):
-        get_proxy_uri(helper)
-    assert len(helper.errors) == 1 and reason in helper.errors[0], helper.errors
 
 
 class _Ok(http.server.BaseHTTPRequestHandler):

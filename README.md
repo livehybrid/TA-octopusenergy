@@ -35,8 +35,8 @@ Proxy handling fails closed. The add-on connects directly only when Enable is
 unticked (or the Proxy tab has never been saved). When Enable is ticked but the
 settings are incomplete or invalid (no host or port, a port outside 1 to 65535,
 an unsupported type, a user name without a password or the reverse), or when
-the proxy settings cannot be read at all (for example a `[proxy]` stanza
-disabled in `ta_octopusenergy_settings.conf`), no request is sent at all, not
+the proxy settings cannot be read at all (for example a stored proxy
+password that cannot be decrypted), no request is sent at all, not
 even a direct one. Each collector logs `Proxy settings unusable: <reason>`
 (find it with `index=_internal source=*agile_rates*`, and likewise for the
 other input types), and the Meter dropdown shows the same error.
@@ -49,6 +49,11 @@ and expose their schemes on both (Python 3.13), and no startup
 import/init errors appear in `index=_internal`. AppInspect (`cloud`, `future`,
 `private_victoria`) runs alongside.
 
-The collectors are keyed (they authenticate to the Kraken API with account
-credentials), so live end-to-end ingestion assertions are a planned follow-up
-using a mock Kraken GraphQL upstream (no real account or energy data in CI).
+The collectors run end to end against a mock Kraken API (`docker/mock`), through a
+real Squid and Dante proxy where the Proxy tab is set, with no real account or
+energy data in CI. `tests/upgrade/upgrade_from_release.py` (run separately, last)
+installs the latest GitHub release, configures it through its own handlers (an
+account, the Proxy tab with a password, an agile and an Intelligent Octopus input),
+lets it collect, then installs the build over it and checks that the same inputs
+carry on with the stored proxy password, the stored account token and the
+release's checkpoint.
