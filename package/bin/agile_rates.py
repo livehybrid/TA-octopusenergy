@@ -8,7 +8,7 @@ from splunktaucclib.modinput_wrapper.base_modinput import BaseModInput
 from splunktaucclib.splunk_aoblib.setup_util import Setup_Util
 from octopus_modinput import OCTOPUS_API_BASE
 from octopus_paging import iter_pages, parse_api_time, utc_iso
-from octopus_proxy import proxy_uri
+from octopus_proxy import get_proxy_uri
 
 # Days requested per run. Every page is followed, so this only bounds how far
 # one run reaches; future slots that are not published yet come back empty.
@@ -31,7 +31,9 @@ class AGILE_RATES(BaseModInput):
 
     def _get_proxy_uri(self):
         # Same as OctopusModInput: this class subclasses BaseModInput directly.
-        return proxy_uri(self.get_proxy())
+        # Fails closed: settings that cannot be read, or a proxy that is
+        # enabled but unusable, are logged and raised before any request.
+        return get_proxy_uri(self)
 
     def get_scheme(self):
         scheme = smi.Scheme('agile_rates')

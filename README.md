@@ -26,6 +26,23 @@ code and vendored libraries stay 3.9-compatible (`requests < 2.33`,
 `splunk-sdk < 3`). CI runs the integration tests on Splunk 10.0 (Python 3.9)
 and 10.6 (Python 3.13) to hold both.
 
+## Proxy
+
+Configuration > Proxy sends every request to the Octopus API (all four inputs
+and the Meter dropdown on the input form) through an HTTP, SOCKS4 or SOCKS5
+proxy. Tick "Remote DNS resolution" to have a SOCKS proxy resolve the API's
+host name.
+
+Proxy handling fails closed. The add-on connects directly only when Enable is
+unticked (or the Proxy tab has never been saved). When Enable is ticked but the
+settings are incomplete or invalid (no host or port, a port outside 1 to 65535,
+an unsupported type, a user name without a password or the reverse), or when
+the proxy settings cannot be read at all (for example a `[proxy]` stanza
+disabled in `ta_octopusenergy_settings.conf`), no request is sent at all, not
+even a direct one. Each collector logs `Proxy settings unusable: <reason>`
+(find it with `index=_internal source=*agile_rates*`, and likewise for the
+other input types), and the Meter dropdown shows the same error.
+
 ## Testing
 
 CI boots `splunk/splunk:10.0` in Docker on every push and runs a pytest suite
