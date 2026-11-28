@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import http.server
 import pathlib
+import socket
 import sys
 import threading
 import urllib.parse
@@ -64,19 +65,32 @@ class _Ok(http.server.BaseHTTPRequestHandler):
         pass
 
 
+class _DualStack(http.server.ThreadingHTTPServer):
+    # "localhost" may resolve to ::1 or 127.0.0.1 depending on the host; take both.
+    address_family = socket.AF_INET6
+
+    def server_bind(self):
+        self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        super().server_bind()
+
+
 @pytest.fixture
 def upstream():
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Ok)
+    srv = _DualStack(("::", 0), _Ok)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     yield srv.server_address[1]
     srv.shutdown()
 
 
-# Target "localhost": the SOCKS server's record shows who resolved it.
+# Target "localhost": the SOCKS server's record shows who resolved it, the
+# name itself (remote DNS) or an address (client side; SOCKS4 is IPv4 only).
+LOCAL = ("127.0.0.1", "::1")
+
+
 @pytest.mark.parametrize("ptype,rdns,auth,version,host", [
-    ("socks5", False, False, 5, "127.0.0.1"), ("socks5", True, False, 5, "localhost"),
-    ("socks5", True, True, 5, "localhost"), ("socks4", False, False, 4, "127.0.0.1"),
-    ("socks4", True, False, 4, "localhost"),
+    ("socks5", False, False, 5, LOCAL), ("socks5", True, False, 5, ("localhost",)),
+    ("socks5", True, True, 5, ("localhost",)), ("socks4", False, False, 4, ("127.0.0.1",)),
+    ("socks4", True, False, 4, ("localhost",)),
 ])
 def test_requests_uses_the_url_through_a_socks_server(upstream, ptype, rdns, auth, version, host):
     requests = pytest.importorskip("requests")
@@ -88,7 +102,7 @@ def test_requests_uses_the_url_through_a_socks_server(upstream, ptype, rdns, aut
                         ).replace("proxy.corp.example", "127.0.0.1")
         r = requests.get(f"http://localhost:{upstream}/", proxies={"http": url, "https": url}, timeout=10)
         assert r.status_code == 200
-        assert [(e["version"], e["host"], e["user"]) for e in srv.log] == [(version, host, USER if auth else None)]
+        assert [(e["version"], e["host"] in host, e["user"]) for e in srv.log] == [(version, True, USER if auth else None)], srv.log
         assert not srv.refused
     finally:
         srv.close()
