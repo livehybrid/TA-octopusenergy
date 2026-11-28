@@ -29,9 +29,10 @@ these:
   as_shipped        every field as default/ta_octopusenergy_settings.conf ships
                     it (never configured): goes direct and collects. This is
                     also the positive control for the "no request" readers.
-In each phase the Meter dropdown's handler is asked for meters, then an
-agile_rates input (REST, its own rate code) and an intelligent_octopus input
-(GraphQL) run once.
+The account is logged in once before the phases (so it has a token, as an
+account in use does). In each phase the Meter dropdown's handler is asked for
+meters, then an agile_rates input (REST, its own rate code) and an
+intelligent_octopus input (GraphQL, with the stored token) run once.
 
 What happened is read from places the add-on never consults: the mock's
 request log (address each request came from), the proxy's access log
@@ -228,6 +229,13 @@ def phases(splunk):
                               data={"name": ACCOUNT, "account_password": "mock-password-ignored"})
     assert st in (200, 201, 409), f"create account -> {st}: {body[:300]}"
     try:
+        # Log the account in first (the Meter dropdown, proxy as shipped), as an
+        # account in use has a token stored: then the refusing phases reach the
+        # GraphQL calls that need it, instead of stopping at the login.
+        _write_stanza(splunk, AS_SHIPPED)
+        st, body = splunk.request("GET", f"{NS}/ta_octopusenergy_account_info",
+                                  params={"account": ACCOUNT, "output_mode": "json"})
+        assert st == 200 and "MOCKELEC01" in body, f"priming login -> {st}: {body[:300]}"
         yield {"ips": {"splunk": _ip(CONTAINER), "proxy": _ip(PROXY_CONTAINER)},
                **{name: _run_phase(splunk, name) for name in PHASES}}
     finally:
