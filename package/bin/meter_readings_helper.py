@@ -9,9 +9,13 @@ import json
 from splunklib import modularinput as smi
 
 from octopus_modinput import OCTOPUS_API_BASE, run_inputs
-from octopus_paging import iter_pages, parse_api_time
+from octopus_paging import floor_half_hour, iter_pages, parse_api_time, parse_checkpoint, utc_iso
 
 INPUT_TYPE = "meter_readings"
+# How far one run reaches. Every page is followed, and the window never
+# passes the current half hour.
+WINDOW_DAYS = 365
+FIRST_START = "2020-01-01T00:00:00Z"
 
 
 def validate_input(definition: smi.ValidationDefinition):
@@ -22,46 +26,52 @@ def stream_events(inputs: smi.InputDefinition, ew: smi.EventWriter):
     run_inputs(INPUT_TYPE, inputs, ew, collect_input)
 
 
-def round_minutes(dt, direction, resolution):
-    new_minute = (dt.minute // resolution + (1 if direction == 'up' else 0)) * resolution
-    return dt + datetime.timedelta(minutes=new_minute - dt.minute)
+def load_start(stored):
+    """Where the input resumes, as aware UTC.
+
+    Every checkpoint this input has saved carries an offset: the API's own
+    interval_end ('...Z' or '...+01:00') up to 1.2.0, aware UTC ('...Z')
+    since. A naive value was never written (the old strict '%z' parse
+    would have failed on one), so one can only be a hand edit. It is read
+    as Europe/London with fold=0, the way the API reads a naive time and
+    the way the old code's requests were read: the earlier instant, so an
+    ambiguous hour is fetched again rather than skipped.
+    """
+    return parse_checkpoint(stored or FIRST_START, naive="london")
 
 
-def collect_input(octopus, input_name, input_item, ew):
+def collect_input(octopus, input_name, input_item, ew, now=None):
     octopus.set_meter(input_item['meter'])
     mpan = octopus.meter_mpan
     serial = octopus.meter_serial
     meter_type = octopus.meter_type
     checkpoint_key = octopus.input_checkpoint_key(input_name)
-    start_time = octopus.get_input_check_point(input_name)
+    stored = octopus.get_input_check_point(input_name)
+    octopus.log_info(f"start_time={stored}")
+    # Aware UTC throughout, sent with 'Z'. The start used to lose its offset
+    # and go out naive, which the API reads as London time: from the
+    # checkpoint 2026-10-25T01:00:00Z that is the hour the clocks went back,
+    # and every request was refused with 400 from then on.
+    start_dt = load_start(stored)
+    limit = floor_half_hour(now or datetime.datetime.now(datetime.timezone.utc))
+    full_end = start_dt + datetime.timedelta(days=WINDOW_DAYS)
+    # Never ask past the current half hour (this asked for a year ahead).
+    end_dt = min(full_end, limit)
+    if end_dt <= start_dt:
+        octopus.log_info(f"Nothing to do: the checkpoint {utc_iso(start_dt)} is at the current half hour")
+        return
 
-    if not start_time:
-        start_time = "2020-01-01T00:00:00Z" #input_item['start_date']
-    octopus.log_warning(f"start_time={start_time}")
-    if '.' not in start_time:
-        start_time = start_time + '.0'
-    start_dt = datetime.datetime.strptime(start_time,"%Y-%m-%dT%H:%M:%S%z.%f").replace(tzinfo=None)
-    now = round_minutes(datetime.datetime.now(),'down',30)
-    end_dt = start_dt + datetime.timedelta(days=365)
-    if end_dt < start_dt:
-        octopus.log_warning("Not running as start time is later than end time")
-        exit(0)
+    octopus.log_info(f"Getting data for {utc_iso(start_dt)} to {utc_iso(end_dt)}")
 
-    octopus.log_info(f"Getting data for {start_dt} to {end_dt}")
-
-    if end_dt-start_dt == 0:
-        octopus.log_warning("Nothing to do!")
-        exit(0)
     if meter_type=="Gas":
         meter_type_url_segment = "gas-meter-points"
     elif meter_type=="Electric":
         meter_type_url_segment = "electricity-meter-points"
     else:
-        octopus.log_critical(f"Unknown meter_type={meter_type}")
-        meter_type_url_segment = ""
-        exit(1)
+        raise ValueError(f"Unknown meter_type={meter_type}")
 
-    url=f"{OCTOPUS_API_BASE}/v1/{meter_type_url_segment}/{mpan}/meters/{serial}/consumption/?period_from={start_dt.isoformat()}&period_to={end_dt.isoformat()}&page_size=25000"
+    url = (f"{OCTOPUS_API_BASE}/v1/{meter_type_url_segment}/{mpan}/meters/{serial}/consumption/"
+           f"?period_from={utc_iso(start_dt)}&period_to={utc_iso(end_dt)}&page_size=25000")
     octopus.log_warning(f"Getting url={url}")
     octopus.load_account(input_item['account'])
     headers = { "Authorization" : octopus.account_config['access_token']}
@@ -76,7 +86,6 @@ def collect_input(octopus, input_name, input_item, ew):
     # the newest readings, checkpoint past them and lose the rest.
     seen = set()
     newest_end = None
-    newest_end_raw = None
     pages = 0
     for page, reading in iter_pages(fetch, url, api_base=OCTOPUS_API_BASE):
         pages = page
@@ -90,13 +99,15 @@ def collect_input(octopus, input_name, input_item, ew):
         ew.write_event(event)
         end = parse_api_time(reading['interval_end'])
         if newest_end is None or end > newest_end:
-            newest_end, newest_end_raw = end, reading['interval_end']
+            newest_end = end
     octopus.log_info(f"Wrote {len(seen)} readings from {pages} page(s)")
-    if newest_end_raw is not None:
-        octopus.save_check_point(checkpoint_key, str(newest_end_raw))
-    elif end_dt < now:
+    if newest_end is not None:
+        octopus.save_check_point(checkpoint_key, utc_iso(newest_end))
+    elif full_end <= limit:
         # An empty window wholly in the past (before the meter was fitted,
         # or a gap) must not pin the checkpoint, or every run re-asks for
-        # the same empty year and the input never reaches real data.
-        octopus.log_info(f"No readings between {start_dt} and {end_dt}; moving the checkpoint on")
-        octopus.save_check_point(checkpoint_key, end_dt.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        # the same empty year and the input never reaches real data. A
+        # window cut at the current half hour stays put: readings arrive
+        # late.
+        octopus.log_info(f"No readings between {utc_iso(start_dt)} and {utc_iso(end_dt)}; moving the checkpoint on")
+        octopus.save_check_point(checkpoint_key, utc_iso(end_dt))

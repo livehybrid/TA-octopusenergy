@@ -15,15 +15,30 @@ Surface:
   GET  /v1/gas-meter-points/<mprn>/meters/<serial>/consumption/          -> consumption
 
 Pure stdlib (no pip install in the mock container).
+
+Periods are read the way the real API reads them (Django, TIME_ZONE
+Europe/London): a time with an offset is exact, a naive one is London wall
+time, and a naive time in the hour the clocks go back (ambiguous) or forward
+(non-existent) is refused with 400 and the API's own message. Checked
+against api.octopus.energy on 17 Dec 2026: naive period_from
+2026-10-25T01:00:00 -> 400 {"period_from": ["This field is required when
+providing a `period_to`."]}; naive period_to 2026-10-25T01:30:00 -> 400
+{"period_to": ["Enter a valid date/time."]}; 2026-03-29T01:30:00 likewise;
+the same hours with 'Z' -> 200. London rules come from zoneinfo (the tz
+database), not from the add-on's own conversion.
 """
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import base64
 import calendar
+import datetime
 import json
 import os
 import threading
 import time
 import urllib.parse
+import zoneinfo
+
+LONDON = zoneinfo.ZoneInfo("Europe/London")  # fails at start if the image has no tz database
 
 ACCOUNT_NUMBER = "A-MOCK0001"
 ELEC_MPAN = "1200012345678"
@@ -101,6 +116,11 @@ DATA_DAYS = 30
 TELEMETRY_STEP = 600
 TELEMETRY_SINCE_HOURS = 44
 CONSUMPTION_START = _floor(MOCK_START - DATA_DAYS * 86400, SLOT)
+# Meters whose serial starts MOCKDST have readings from a fixed date before
+# the October 2026 clock change, so an input checkpointed in the repeated
+# hour (2026-10-25 01:00 London) has data on both sides of it.
+DST_SERIAL_PREFIX = "MOCKDST"
+DST_CONSUMPTION_START = calendar.timegm((2026, 10, 24, 0, 0, 0))
 AGILE_START = CONSUMPTION_START
 TELEMETRY_START = _floor(MOCK_START - TELEMETRY_SINCE_HOURS * 3600, TELEMETRY_STEP)
 
@@ -132,6 +152,33 @@ def _parse_ts(v):
         v = v[:19]
     v = v[:19]
     return calendar.timegm(time.strptime(v, "%Y-%m-%dT%H:%M:%S")) - offset
+
+
+class BadPeriod(ValueError):
+    """A period the real API refuses; args[0] is the 400 body."""
+
+
+def _parse_period(name, v):
+    """A period_from / period_to query value -> epoch, as Django reads it."""
+    text = v.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.datetime.fromisoformat(text)
+    except ValueError:
+        raise BadPeriod({name: ["Enter a valid date/time."]}) from None
+    if dt.tzinfo is None:
+        early = dt.replace(tzinfo=LONDON, fold=0)
+        late = dt.replace(tzinfo=LONDON, fold=1)
+        back = early.astimezone(datetime.timezone.utc).astimezone(LONDON).replace(tzinfo=None)
+        if early.utcoffset() != late.utcoffset() or back != dt:
+            # Ambiguous or non-existent in London. The real API drops the
+            # bad value, so a bad period_from shows as a missing one.
+            if name == "period_from":
+                raise BadPeriod({"period_from": ["This field is required when providing a `period_to`."]})
+            raise BadPeriod({name: ["Enter a valid date/time."]})
+        dt = early
+    return int(dt.timestamp())
 
 
 def agile_last_end(now=None):
@@ -191,8 +238,8 @@ def _paginate(handler, slots, make, max_page_size):
 def _window(handler, first, last_end):
     """Slots (start times) in [period_from, period_to) within [first, last_end), newest first."""
     q = urllib.parse.parse_qs(urllib.parse.urlsplit(handler.path).query)
-    lo = _parse_ts(q["period_from"][0]) if q.get("period_from") else first
-    hi = _parse_ts(q["period_to"][0]) if q.get("period_to") else last_end
+    hi = _parse_period("period_to", q["period_to"][0]) if q.get("period_to") else last_end
+    lo = _parse_period("period_from", q["period_from"][0]) if q.get("period_from") else first
     lo = max(lo, first)
     hi = min(hi, last_end)
     start = _floor(lo + SLOT - 1, SLOT)  # first slot starting at or after period_from
@@ -209,8 +256,13 @@ def _agile_rates(handler):
     return _paginate(handler, slots, make, AGILE_MAX_PAGE_SIZE)
 
 
+def _consumption_start(path):
+    serial = path.split("/meters/", 1)[-1].split("/", 1)[0]
+    return DST_CONSUMPTION_START if serial.startswith(DST_SERIAL_PREFIX) else CONSUMPTION_START
+
+
 def _consumption(handler):
-    slots = _window(handler, CONSUMPTION_START, consumption_last_end())
+    slots = _window(handler, _consumption_start(handler.path), consumption_last_end())
 
     def make(t):
         return {"consumption": _consumption_value(t), "interval_start": _fmt(t),
@@ -242,7 +294,9 @@ def _dataset():
                   "max_page_size": AGILE_MAX_PAGE_SIZE},
         "consumption": {"first_interval_start": _fmt(CONSUMPTION_START),
                         "last_interval_end": _fmt(consumption_last_end(now)),
-                        "max_page_size": CONSUMPTION_MAX_PAGE_SIZE},
+                        "max_page_size": CONSUMPTION_MAX_PAGE_SIZE,
+                        "dst_serial_prefix": DST_SERIAL_PREFIX,
+                        "dst_first_interval_start": _fmt(DST_CONSUMPTION_START)},
         "telemetry": {"device": ELEC_DEVICE, "first_read_at": _fmt(TELEMETRY_START),
                       "step_seconds": TELEMETRY_STEP},
     }
@@ -302,10 +356,11 @@ class Handler(BaseHTTPRequestHandler):
         if p.startswith("/_mock/health"):
             self._send({"ok": True})
             return
-        if "standard-unit-rates" in p:
-            body, status = _agile_rates(self)
-        elif "/consumption" in p:
-            body, status = _consumption(self)
+        if "standard-unit-rates" in p or "/consumption" in p:
+            try:
+                body, status = _agile_rates(self) if "standard-unit-rates" in p else _consumption(self)
+            except BadPeriod as e:
+                body, status = e.args[0], 400
         elif p.rstrip("/") in ("/v1/graphql", ""):
             self._send({"data": {}})
             return

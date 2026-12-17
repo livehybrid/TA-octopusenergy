@@ -8,7 +8,7 @@ import json
 from splunklib import modularinput as smi
 
 from octopus_modinput import OCTOPUS_API_BASE, run_inputs
-from octopus_paging import iter_pages, parse_api_time, utc_iso
+from octopus_paging import iter_pages, parse_api_time, parse_checkpoint, utc_iso
 
 INPUT_TYPE = "agile_rates"
 # Days requested per run. Every page is followed, so this only bounds how far
@@ -31,13 +31,17 @@ def agile_checkpoint_key(input_name):
 
 
 def load_start(octopus, input_name, input_item):
-    """Where this input resumes, as a naive UTC datetime.
+    """Where this input resumes, as an aware UTC datetime.
 
     Each input has its own checkpoint. Before 1.1 every agile input shared
     one key, 'start_time', so a second input resumed from the first one's
     position and skipped its own range. The first input to run after an
     upgrade takes that shared position over, so an existing input carries
     on where it was.
+
+    Checkpoints are saved as aware UTC ('2026-10-25T01:00:00Z'). Up to 1.2.0
+    they were naive 'YYYY-MM-DD HH:MM:SS' in UTC (and requests went out as
+    UTC since 1.1.11), so a naive value, and a start_date, is read as UTC.
     """
     key = agile_checkpoint_key(input_name)
     start_time = octopus.get_check_point(key)
@@ -54,11 +58,9 @@ def load_start(octopus, input_name, input_item):
         # starts at the beginning of today.
         start_time = input_item.get('start_date')
     if not start_time:
-        return datetime.datetime.combine(datetime.datetime.now(datetime.timezone.utc).date(), datetime.time(0, 0))
-    start_time = str(start_time).strip()
-    if '.' not in start_time:
-        start_time = start_time + '.0'
-    return datetime.datetime.strptime(start_time, "%Y-%m-%d %H:%M:%S.%f")
+        return datetime.datetime.combine(datetime.datetime.now(datetime.timezone.utc).date(), datetime.time(0, 0),
+                                         tzinfo=datetime.timezone.utc)
+    return parse_checkpoint(start_time, naive="utc")
 
 
 def collect_input(octopus, input_name, input_item, ew):
@@ -109,5 +111,4 @@ def collect_input(octopus, input_name, input_item, ew):
                 newest_end = end
     octopus.log_info(f"Wrote {len(seen)} rates from {pages} page(s)")
     if newest_end is not None:
-        checkpoint = newest_end.replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
-        octopus.save_check_point(agile_checkpoint_key(input_name), checkpoint)
+        octopus.save_check_point(agile_checkpoint_key(input_name), utc_iso(newest_end))

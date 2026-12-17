@@ -253,3 +253,50 @@ def test_real_consumption_paginates():
         pytest.skip("meter has fewer than 100 readings in the week checked")
     # Real meters have outages, so gaps are allowed here; duplicates are not.
     _check_pages(fetch, rows, "interval_start")
+
+
+# ------------------------------------------------- the October clock change
+#
+# meter_readings stuck on 2026-10-25: it sent its checkpoint with no offset,
+# period_from=2026-10-25T01:00:00, which Octopus reads as London time, the
+# hour that happened twice that night, and every run got 400. The collector
+# now sends aware UTC. Status codes only: no reading is printed or asserted.
+
+import datetime  # noqa: E402
+import urllib.error  # noqa: E402
+import warnings  # noqa: E402
+
+def _status(url, auth):
+    req = urllib.request.Request(url, headers={"Authorization": auth})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            r.read()
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
+
+
+@pytest.mark.skipif(not SECRET.startswith("sk_"), reason="OCTOPUS_SECRET is not an API key")
+def test_real_consumption_across_the_clock_change():
+    """Aware UTC across the repeated hour is accepted; the naive forms are recorded."""
+    token, errors = _kraken_login({"APIKey": SECRET})
+    assert token, "login failed"
+    meter = _real_meter(token["token"])
+    if not meter:
+        pytest.skip("account has no electricity meter")
+    base = f"{API}/v1/electricity-meter-points/{meter[0]}/meters/{meter[1]}/consumption/"
+    year_ahead = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=365)).strftime(
+        "%Y-%m-%dT%H:%M:%SZ")
+    probes = {
+        # What the add-on sends now.
+        "aware_utc": "period_from=2026-10-25T00:00:00Z&period_to=2026-10-25T03:00:00Z",
+        # What 1.2.0 sent from the stuck checkpoint (window shortened).
+        "naive_ambiguous_from": "period_from=2026-10-25T01:00:00&period_to=2026-10-25T03:00:00",
+        # The same request shape as production, a year ahead, with the start fixed.
+        "aware_utc_year_ahead": f"period_from=2026-10-25T00:00:00Z&period_to={year_ahead}",
+        "naive_not_ambiguous": "period_from=2026-10-25T02:00:00&period_to=2026-10-25T03:00:00",
+    }
+    statuses = {name: _status(f"{base}?{q}&page_size=100", token["token"]) for name, q in probes.items()}
+    # A warning, so the statuses show in the CI log (pytest captures print).
+    warnings.warn(f"consumption status by probe: {statuses}")
+    assert statuses["aware_utc"] == 200, statuses
