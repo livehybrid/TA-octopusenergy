@@ -264,6 +264,7 @@ def test_real_consumption_paginates():
 
 import datetime  # noqa: E402
 import urllib.error  # noqa: E402
+import warnings  # noqa: E402
 
 def _status(url, auth):
     req = urllib.request.Request(url, headers={"Authorization": auth})
@@ -296,5 +297,6 @@ def test_real_consumption_across_the_clock_change():
         "naive_not_ambiguous": "period_from=2026-10-25T02:00:00&period_to=2026-10-25T03:00:00",
     }
     statuses = {name: _status(f"{base}?{q}&page_size=100", token["token"]) for name, q in probes.items()}
-    print(f"\nconsumption status by probe: {statuses}")
+    # A warning, so the statuses show in the CI log (pytest captures print).
+    warnings.warn(f"consumption status by probe: {statuses}")
     assert statuses["aware_utc"] == 200, statuses

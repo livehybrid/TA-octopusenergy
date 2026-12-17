@@ -268,16 +268,20 @@ def test_meter_checkpoint_lands_after_the_last_page(splunk, configured):
 def test_meter_next_run_adds_nothing(splunk, configured):
     ckpt, _, expected = _meter_settled(splunk)
     assert ckpt, "no checkpoint"
-    deadline = time.time() + 90
-    later = []
-    while time.time() < deadline:
-        later = [r for r in _meter_requests()
-                 if _page_of(r["path"]) == 1 and _epoch(_query_of(r["path"])["period_from"]) == _epoch(ckpt)]
-        if later:
-            break
-        time.sleep(10)
-    assert later, f"no run resumed from the checkpoint {ckpt}"
-    time.sleep(15)
+    settled_at = time.time()
+    time.sleep(35)  # three or more runs at interval 10
+    later = [r for r in _meter_requests() if r["at"] >= settled_at and _page_of(r["path"]) == 1]
+    _, latest, _ = _meter_settled(splunk, timeout=60)
+    # Each later run asks from the checkpoint it found (the one settled on,
+    # or a newer one once the next half hour has been published).
+    wrong = [_query_of(r["path"])["period_from"] for r in later
+             if _epoch(_query_of(r["path"])["period_from"]) not in (_epoch(ckpt), _epoch(latest or ckpt))]
+    assert not wrong, f"runs after the checkpoint {ckpt} asked from {wrong[:3]}"
+    if not later:
+        # No request at all is right only while nothing newer can exist: the
+        # window would end at the current half hour, where it starts.
+        assert _epoch(ckpt) >= (time.time() - 35) // SLOT * SLOT, (
+            f"no run resumed from the checkpoint {ckpt}, which is behind the current half hour")
     _, counts, expected = _meter_settled(splunk, timeout=60)
     assert set(counts) == expected and set(counts.values()) == {1}, _describe(counts, expected)
 
