@@ -360,7 +360,16 @@ def test_new_code_uses_the_account_token_the_release_stored(upgrade):
 
 def test_new_code_resumes_from_the_release_checkpoint(upgrade):
     checkpoint = upgrade["release_checkpoints"][_key()]
-    want = datetime.datetime.strptime(checkpoint, "%Y-%m-%d %H:%M:%S").strftime("%Y-%m-%dT%H:%M:%SZ")
+    # The checkpoint is "YYYY-MM-DD HH:MM:SS" in older releases and "YYYY-MM-DDTHH:MM:SSZ" in newer ones;
+    # the request asks from it in the second form either way.
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%SZ"):
+        try:
+            want = datetime.datetime.strptime(checkpoint, fmt).strftime("%Y-%m-%dT%H:%M:%SZ")
+            break
+        except ValueError:
+            continue
+    else:
+        raise AssertionError(f"unrecognised checkpoint format: {checkpoint!r}")
     first = [r for r in upgrade["new_requests"] if RATE in (r.get("path") or "")]
     assert first, _diag(upgrade)
     query = urllib.parse.parse_qs(urllib.parse.urlsplit(first[0]["path"]).query)
