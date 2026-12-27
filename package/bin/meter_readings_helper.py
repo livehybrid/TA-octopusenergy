@@ -8,7 +8,7 @@ import json
 
 from splunklib import modularinput as smi
 
-from octopus_modinput import OCTOPUS_API_BASE, mask_meter_ids, run_inputs
+from octopus_modinput import OCTOPUS_API_BASE, run_inputs
 from octopus_paging import floor_half_hour, iter_pages, parse_api_time, parse_checkpoint, utc_iso
 
 INPUT_TYPE = "meter_readings"
@@ -72,7 +72,7 @@ def collect_input(octopus, input_name, input_item, ew, now=None):
 
     url = (f"{OCTOPUS_API_BASE}/v1/{meter_type_url_segment}/{mpan}/meters/{serial}/consumption/"
            f"?period_from={utc_iso(start_dt)}&period_to={utc_iso(end_dt)}&page_size=25000")
-    octopus.log_info(f"Getting url={mask_meter_ids(url)}")
+    octopus.log_info(f"Getting url={url}")  # the log handler masks the MPAN and serial (octopus_modinput.MeterIdFilter)
     octopus.load_account(input_item['account'])
     headers = { "Authorization" : octopus.account_config['access_token']}
 
