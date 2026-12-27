@@ -27,6 +27,7 @@ import import_declare_test  # noqa: F401  (puts the app's lib/ on sys.path)
 import json
 import logging
 import os
+import re
 import time
 
 import jwt
@@ -81,13 +82,52 @@ OCTOPUS_GRAPHQL_URL = f"{OCTOPUS_API_BASE}/v1/graphql/"
 _log_files = set()
 
 
+# The meter-point URL carries the MPAN/MPRN and the meter serial, which
+# identify a home. Wherever one reaches a log line (the request line, a
+# requests error that quotes it, a traceback) only the last 4 characters stay.
+_METER_PATH = re.compile(r"(/(?:electricity|gas)-meter-points/)([^/\s?#\"'<>]+)(/meters/)([^/\s?#\"'<>]+)")
+
+
+def mask_id(value):
+    value = str(value)
+    return "*" * max(len(value) - 4, 0) + value[-4:]
+
+
+def mask_meter_ids(text):
+    return _METER_PATH.sub(lambda m: m.group(1) + mask_id(m.group(2)) + m.group(3) + mask_id(m.group(4)), str(text))
+
+
+class MeterIdFilter(logging.Filter):
+    """Masks meter identifiers in the message and the traceback of every record
+    the handler writes, whichever logger it came from (requests and urllib3
+    log the same URL at DEBUG)."""
+
+    def filter(self, record):
+        try:
+            text = record.getMessage()
+            masked = mask_meter_ids(text)
+            if masked != text:
+                record.msg, record.args = masked, None
+            if record.exc_info:
+                if not record.exc_text:
+                    record.exc_text = logging.Formatter().formatException(record.exc_info)
+                record.exc_text = mask_meter_ids(record.exc_text)
+        except Exception:
+            pass
+        return True
+
+
 def setup_logging(name):
     """The root logger to TA-octopusenergy_<name>.log, as BaseModInput did,
     once per process (a persistent REST handler process serves many requests)."""
     if name not in _log_files:
         log.Logs.set_context(namespace=APP, root_logger_log_file=name)
         _log_files.add(name)
-    return logging.getLogger()
+    root = logging.getLogger()
+    for handler in root.handlers:
+        if not any(isinstance(f, MeterIdFilter) for f in handler.filters):
+            handler.addFilter(MeterIdFilter())
+    return root
 
 
 class OctopusInput:
