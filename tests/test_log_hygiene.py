@@ -116,4 +116,6 @@ def test_failed_request_line_is_masked_too(ran):
 
 
 def test_request_line_is_not_a_warning(ran):
-    assert not any("WARNING" in line for line in ran["ok"] + ran["fail"])
+    lines = ran["ok"] + ran["fail"]
+    assert lines, "no request lines to judge"
+    assert not any("WARNING" in line for line in lines)
