@@ -356,6 +356,12 @@ class Handler(BaseHTTPRequestHandler):
         if p.startswith("/_mock/health"):
             self._send({"ok": True})
             return
+        if "/meters/MOCKFAIL" in p and "/consumption" in p:
+            # A serial starting MOCKFAIL always gets a server error, so a test
+            # can watch how the collector logs a failed request.
+            self._record({"method": "GET", "path": p, "status": 503})
+            self._send({"detail": "mock: unavailable"}, status=503)
+            return
         if "standard-unit-rates" in p or "/consumption" in p:
             try:
                 body, status = _agile_rates(self) if "standard-unit-rates" in p else _consumption(self)
