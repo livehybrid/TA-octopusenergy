@@ -271,7 +271,7 @@ def test_meter_next_run_adds_nothing(splunk, configured):
     settled_at = time.time()
     time.sleep(35)  # three or more runs at interval 10
     later = [r for r in _meter_requests() if r["at"] >= settled_at and _page_of(r["path"]) == 1]
-    _, latest, _ = _meter_settled(splunk, timeout=60)
+    latest, _, _ = _meter_settled(splunk, timeout=60)  # (checkpoint, counts, expected)
     # Each later run asks from the checkpoint it found (the one settled on,
     # or a newer one once the next half hour has been published).
     wrong = [_query_of(r["path"])["period_from"] for r in later
