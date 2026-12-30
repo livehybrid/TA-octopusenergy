@@ -51,8 +51,8 @@ jobs:
           [ "$full" = true ] || echo "::notice::Branch push: unit and package only. Open a pull request for the full matrix."
 
   package:
-    # On the weekly schedule only the real-API canary runs.
-    if: github.event_name != 'schedule'
+    # Every run packages, the weekly schedule included: the Splunk jobs install the
+    # tarball this job builds, so the weekly run also rebuilds against new libraries.
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -105,19 +105,41 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Install UCC framework + pytest
+      - name: Install pytest
         # requests[socks] for tests/test_octopus_proxy.py (host side, no Splunk).
-        run: pip install --upgrade splunk-add-on-ucc-framework pytest "requests[socks]"
+        run: pip install pytest "requests[socks]"
 
-      - name: Build add-on into stage/
+      - name: Download package
+        uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist
+
+      - name: Unpack the shipped tarball into stage/
+        # The tests install the artefact the release ships (dist/*.tar.gz from the
+        # package job), not a second ucc-gen build made here.
+        id: unpack
         shell: bash
         run: |
-          ucc-gen build --source package --ta-version 1.0.0
-          rm -r -f stage && mkdir -p stage
-          cp -r output/TA-octopusenergy stage/TA-octopusenergy
-          # Point the collectors at the mock Kraken upstream via the app-local
-          # override file (splunkd does not pass the container env var to
-          # modular-input processes, so the file is the reliable seam).
+          set -euo pipefail
+          tarballs=(dist/TA-octopusenergy-*.tar.gz)
+          [ "${#tarballs[@]}" = 1 ] || { echo "::error::expected one dist tarball, found ${#tarballs[@]}"; exit 1; }
+          rm -r -f stage && mkdir -p stage/TA-octopusenergy
+          tar -xzf "${tarballs[0]}" -C stage/TA-octopusenergy --strip-components=1
+          # The version the package declares, read from the tarball itself.
+          v=$(tar -xzOf "${tarballs[0]}" TA-octopusenergy/default/app.conf | sed -n 's/^version *= *//p' | head -n 1)
+          [ -n "$v" ] || { echo "::error::no version in the tarball's app.conf"; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "::notice::Testing ${tarballs[0]} (app.conf version $v)"
+          # A second, untouched copy: the upgrade test installs it over the release,
+          # and test_read_proxy_settings.py imports its bundled libraries. stage/ is
+          # the running app (Splunk writes into it), so neither can use that.
+          rm -r -f build && mkdir -p build/TA-octopusenergy
+          tar -xzf "${tarballs[0]}" -C build/TA-octopusenergy --strip-components=1
+          # The one file added to the shipped package: point the collectors at the
+          # mock Kraken upstream via the app-local override file (splunkd does not
+          # pass the container env var to modular-input processes, so the file is
+          # the reliable seam). The live job installs the same tarball without it.
           mkdir -p stage/TA-octopusenergy/local
           echo "http://mock:8080" > stage/TA-octopusenergy/local/octopus_api_base
 
@@ -138,6 +160,10 @@ jobs:
           SPLUNK_USER: admin
           SPLUNK_PASSWORD: Changeme1!
           SPLUNK_CONTAINER: ta_octopusenergy_splunk
+          # The version the shipped tarball declares; test_installed_version.py
+          # checks the running app reports the same string.
+          EXPECT_APP_VERSION: ${{ steps.unpack.outputs.version }}
+          NEW_BUILD: build/TA-octopusenergy
         run: pytest tests/ -v -ra
 
       # Browser checks of the UCC Configuration and Inputs pages, on the same
@@ -172,7 +198,7 @@ jobs:
           SPLUNK_USER: admin
           SPLUNK_PASSWORD: Changeme1!
           SPLUNK_CONTAINER: ta_octopusenergy_splunk
-          NEW_BUILD: output/TA-octopusenergy
+          NEW_BUILD: build/TA-octopusenergy
         run: pytest tests/upgrade/upgrade_from_release.py -v -ra
 
       - name: Diagnostics on failure
@@ -211,7 +237,7 @@ jobs:
            github.event_name == 'workflow_dispatch' ||
            github.ref == 'refs/heads/main' ||
            startsWith(github.ref, 'refs/tags/')) }}
-    needs: splunk-versions
+    needs: [package, splunk-versions]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -220,15 +246,26 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Install UCC framework + pytest
-        run: pip install --upgrade splunk-add-on-ucc-framework pytest
+      - name: Install pytest
+        run: pip install pytest
 
-      - name: Build add-on into stage/ (no mock override -> real API)
+      - name: Download package
+        uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist
+
+      - name: Unpack the shipped tarball into stage/ (no mock override -> real API)
         shell: bash
         run: |
-          ucc-gen build --source package --ta-version 1.1.5
-          rm -r -f stage && mkdir -p stage
-          cp -r output/TA-octopusenergy stage/TA-octopusenergy
+          set -euo pipefail
+          tarballs=(dist/TA-octopusenergy-*.tar.gz)
+          [ "${#tarballs[@]}" = 1 ] || { echo "::error::expected one dist tarball, found ${#tarballs[@]}"; exit 1; }
+          rm -r -f stage && mkdir -p stage/TA-octopusenergy
+          tar -xzf "${tarballs[0]}" -C stage/TA-octopusenergy --strip-components=1
+          echo "::notice::Testing ${tarballs[0]}"
+          # No mock override: the collectors talk to the real API.
+          test ! -e stage/TA-octopusenergy/local/octopus_api_base
 
       - name: Start Splunk (wait for health)
         # The newest tested Splunk (it used the compose default, 10.0).

@@ -1,7 +1,8 @@
 """Reading the Proxy tab (solnlib's get_proxy_dict) and sending through it.
 
 No Splunk. The solnlib, splunklib, requests and PyJWT used here are the copies
-the build bundled (output/<app>/lib), so this runs the get_proxy_dict and the
+the build bundled (NEW_BUILD/lib: CI's untouched unpack of the shipped tarball,
+default output/<app>/lib after a local ucc-gen build), so this runs the get_proxy_dict and the
 requests the add-on ships. Only the conf transport is faked:
 solnlib.conf_manager.ConfManager is replaced by a stub that answers or fails
 the way splunkd does (no such conf, no such stanza, a password placeholder
@@ -34,7 +35,8 @@ BIN = os.path.abspath(os.path.join(ROOT, "package", "bin"))
 APP = "TA-octopusenergy"
 CONF = "ta_octopusenergy_settings"
 REALM = f"__REST_CREDENTIAL__#{APP}#configs/conf-{CONF}"
-LIB = os.path.abspath(os.path.join(ROOT, "output", APP, "lib"))
+BUILD = os.path.abspath(os.environ.get("NEW_BUILD", os.path.join(ROOT, "output", APP)))
+LIB = os.path.join(BUILD, "lib")
 AS_SHIPPED = {"proxy_enabled": "", "proxy_type": "http", "proxy_url": "", "proxy_port": "",
               "proxy_username": "", "proxy_password": "", "proxy_rdns": ""}
 FAILURES = ["connect", "conf", "stanza", "decrypt", "http"]
@@ -80,13 +82,13 @@ def server():
 def mods():
     if not os.path.isdir(os.path.join(LIB, "solnlib")):
         if os.environ.get("CI"):
-            pytest.fail(f"no bundled solnlib at {LIB}: run `ucc-gen build` first")
+            pytest.fail(f"no bundled solnlib at {LIB}: set NEW_BUILD to the unpacked package")
         pytest.skip(f"no bundled solnlib at {LIB} (build the add-on first)")
     home = tempfile.mkdtemp(prefix="splunk_home_")
     os.makedirs(os.path.join(home, "var", "log", "splunk"))
     os.environ.setdefault("SPLUNK_HOME", home)
     sys.dont_write_bytecode = True  # never leave .pyc in the build or under package/bin
-    sys.path[:0] = [os.path.join(ROOT, "output", APP, "bin"), LIB]
+    sys.path[:0] = [os.path.join(BUILD, "bin"), LIB]
     saved = {k: sys.modules.pop(k) for k in list(sys.modules) if k == "requests" or k.startswith("requests.")}
     api_base = os.environ.get("OCTOPUS_API_BASE")
     os.environ["OCTOPUS_API_BASE"] = "http://api.example.invalid"  # plain http, so the proxy sees the target
@@ -100,7 +102,7 @@ def mods():
             os.environ.pop("OCTOPUS_API_BASE", None)
         else:
             os.environ["OCTOPUS_API_BASE"] = api_base
-        for p in (os.path.join(ROOT, "output", APP, "bin"), LIB):
+        for p in (os.path.join(BUILD, "bin"), LIB):
             sys.path.remove(p)
         for name in ("octopus_modinput", "octopus_proxy", "octopus_auth", "octopus_paging", "import_declare_test"):
             sys.modules.pop(name, None)
