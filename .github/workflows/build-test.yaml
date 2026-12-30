@@ -140,6 +140,11 @@ jobs:
           # mock Kraken upstream via the app-local override file (splunkd does not
           # pass the container env var to modular-input processes, so the file is
           # the reliable seam). The live job installs the same tarball without it.
+          # MUTANT: test a second ucc-gen build again instead of the tarball.
+          pip install splunk-add-on-ucc-framework >/dev/null
+          ucc-gen build --source package --ta-version 1.0.0
+          rm -r -f stage && mkdir -p stage
+          cp -r output/TA-octopusenergy stage/TA-octopusenergy
           mkdir -p stage/TA-octopusenergy/local
           echo "http://mock:8080" > stage/TA-octopusenergy/local/octopus_api_base
 
