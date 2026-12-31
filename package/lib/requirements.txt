@@ -9,11 +9,19 @@
 #     Scripts (UCC inputHelperModule) and use solnlib and requests directly.
 #   - solnlib >= 5.5.0 : conf_manager.get_proxy_dict and get_log_level.
 #
-splunktaucclib>=8.2.0
-solnlib>=5.5.0
-splunk-sdk>=3.0.2
-requests>=2.32.0
-pyjwt
+# Each runtime library is capped below its next major, so a new major arrives as a
+# Dependabot pull request that runs the full Splunk matrix, instead of being vendored
+# unseen by the next build (solnlib 9.0.0 reached this repo's main build that way after
+# 22 Dec 2026). The caps sit above the majors main builds today (solnlib 9.0.0,
+# splunktaucclib 8.2.0, splunk-sdk 3.0.2, requests 2.34.2, PyJWT 2.15.1). Raise a cap in
+# the same pull request that adopts the new major. certifi stays floor-only: a newer CA
+# bundle is always wanted. tests/ci/check_lib_caps.py enforces this in the package job.
+#
+splunktaucclib>=8.2.0,<9
+solnlib>=5.5.0,<10
+splunk-sdk>=3.0.2,<4
+requests>=2.32.0,<3
+pyjwt>=2.8.0,<3
 certifi>=2026.11.20  # drops emSign ECC Root CA - G3 (eMudhra intermediate CA key compromise, Oct 2026); lib/ keeps whatever bundle it was built with
 # SOCKS proxies (Proxy tab types socks4/socks5): urllib3.contrib.socks needs PySocks.
 # splunktaucclib pulls it in today; pinned here so the Proxy tab never depends on that.
