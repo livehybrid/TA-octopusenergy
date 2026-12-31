@@ -26,8 +26,9 @@ Every oracle is outside the add-on: the mock's request log, Squid's log, the
 checkpoint collection over REST and the index.
 
 Environment: UPGRADE_FROM (a release tarball) or GITHUB_REPOSITORY and
-GITHUB_TOKEN (the latest release's tarball is downloaded); NEW_BUILD (the
-built app directory, default output/TA-octopusenergy).
+GITHUB_TOKEN (the latest release's tarball is downloaded); NEW_BUILD (this
+build's app directory: in CI an untouched unpack of the shipped dist tarball,
+default output/TA-octopusenergy after a local ucc-gen build).
 """
 from __future__ import annotations
 
